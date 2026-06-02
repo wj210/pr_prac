@@ -5,7 +5,15 @@ import random
 from dataclasses import dataclass
 from typing import Protocol
 
-from mc_rl.env_types import Action, Info, Observation, RolloutStep, Trajectory, VectorEnv
+from mc_rl.env_types import (
+    Action,
+    Info,
+    Observation,
+    RolloutBatch,
+    RolloutStep,
+    Trajectory,
+    VectorEnv,
+)
 
 
 class Policy(Protocol):
@@ -116,3 +124,57 @@ def collect_trajectory(
             break
 
     return Trajectory(steps=steps, initial_observation=initial_observation)
+
+
+def collect_rollouts(
+    env: VectorEnv,
+    policy: Policy,
+    num_steps: int,
+    seed: int | None = None,
+) -> RolloutBatch:
+    """Collect a fixed-length rollout chunk from all environments."""
+
+    if num_steps <= 0:
+        raise ValueError("num_steps must be positive")
+
+    observations = env.reset(seed=seed)
+    obs_rows: list[list[Observation]] = []
+    action_rows: list[list[Action]] = []
+    logprob_rows: list[list[float]] = []
+    reward_rows: list[list[float]] = []
+    terminated_rows: list[list[bool]] = []
+    truncated_rows: list[list[bool]] = []
+    info_rows: list[list[Info]] = []
+
+    for _ in range(num_steps):
+        actions: list[Action] = []
+        logprobs: list[float] = []
+        for observation in observations:
+            action, logprob = policy.act(observation)
+            actions.append(action)
+            logprobs.append(float(logprob))
+
+        next_observations, rewards, terminated, truncated, infos = env.step(actions)
+
+        obs_rows.append(list(observations))
+        action_rows.append(actions)
+        logprob_rows.append(logprobs)
+        reward_rows.append([float(reward) for reward in rewards])
+        terminated_rows.append(list(terminated))
+        truncated_rows.append(list(truncated))
+        info_rows.append([dict(info) for info in infos])
+
+        observations = list(next_observations)
+        if any(done for row in (terminated, truncated) for done in row):
+            observations = env.reset()
+
+    return RolloutBatch(
+        observations=obs_rows,
+        actions=action_rows,
+        logprobs=logprob_rows,
+        rewards=reward_rows,
+        terminated=terminated_rows,
+        truncated=truncated_rows,
+        infos=info_rows,
+        final_observations=list(observations),
+    )
